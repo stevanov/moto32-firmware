@@ -127,8 +127,15 @@ const unsigned long FLASHER_PERIOD = 667;
 unsigned long lastFlasherToggle = 0;
 bool flasherState = false;
 
-// Button debounce
-unsigned long lastDebounceTime = 0;
+// Button debounce: an input only changes state once its raw level has been
+// unchanged for DEBOUNCE_DELAY ms (see inputActive). State is kept per GPIO.
+struct DebouncedInput {
+  bool seen;                       // pin has been read at least once
+  int rawLevel;                    // last raw level read
+  int stableLevel;                 // debounced level returned to the handlers
+  unsigned long lastDebounceTime;  // millis() of the last raw level change
+};
+DebouncedInput debouncedInputs[SOC_GPIO_PIN_COUNT] = {};
 const unsigned long DEBOUNCE_DELAY = 50;
 
 // ============================================================================
@@ -143,11 +150,30 @@ inline void outputOff(int pin) {
   digitalWrite(pin, LOW);
 }
 
+// Debounced input read. The first read of a pin returns its real level
+// (setup() reads PIN_HORN once for setup-mode entry before loop() runs).
 inline bool inputActive(int pin) {
-  if (pin == PIN_LOCK) {
-    return digitalRead(pin) == HIGH;  // LOCK connects to +12V
+  int level = digitalRead(pin);
+  if (pin >= 0 && pin < SOC_GPIO_PIN_COUNT) {
+    DebouncedInput &in = debouncedInputs[pin];
+    unsigned long now = millis();
+    if (!in.seen) {
+      in.seen = true;
+      in.rawLevel = level;
+      in.stableLevel = level;
+      in.lastDebounceTime = now;
+    } else if (level != in.rawLevel) {
+      in.rawLevel = level;  // changed (or bouncing): restart the timer
+      in.lastDebounceTime = now;
+    } else if (level != in.stableLevel && now - in.lastDebounceTime >= DEBOUNCE_DELAY) {
+      in.stableLevel = level;  // unchanged for DEBOUNCE_DELAY ms: accept it
+    }
+    level = in.stableLevel;
   }
-  return digitalRead(pin) == LOW;  // All other inputs switch to ground
+  if (pin == PIN_LOCK) {
+    return level == HIGH;  // LOCK connects to +12V
+  }
+  return level == LOW;  // All other inputs switch to ground
 }
 
 // Forward declarations
