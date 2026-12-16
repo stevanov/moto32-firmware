@@ -59,7 +59,7 @@ enum BrakeLightMode {
   BRAKE_FADE = 1,      // Fade in/out 3Hz
   BRAKE_FLASH_5HZ = 2,
   BRAKE_FLASH_8X = 3,  // 8x flash then continuous
-  BRAKE_FLASH_2X = 4,  // 2x flash then 1s continuous
+  BRAKE_FLASH_2X = 4,  // 2x flash then continuous
   BRAKE_3S_FLASH = 5,  // 3s continuous then flash
   BRAKE_EMERGENCY = 6  // Emergency braking mode
 };
@@ -334,8 +334,8 @@ void updateBrakeLight() {
       break;
 
     case BRAKE_FLASH_2X: {
-      // Repeating cycle while held: 2 flashes (200ms on / 200ms off), then 1s continuous
-      unsigned long t = (millis() - brakePressTime) % 1800;
+      // 2 flashes (200ms on / 200ms off) on press, then steady while held
+      unsigned long t = millis() - brakePressTime;
       if (t < 800 && (t / 200) % 2 == 1) {
         outputOff(PIN_BRAKE_OUT);
       } else {
