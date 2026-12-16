@@ -313,12 +313,23 @@ void updateStarter() {
   const unsigned long MIN_CRANK_MS = 500;
   static bool cranked = false;
 
+  // While the engine is believed running, a start press first waits for the
+  // double-click window, so the first tap of a double-click kill never turns
+  // the starter of a running engine. A stopped engine cranks at once. To be
+  // replaced by real engine detection (#15).
+  const unsigned long RUNNING_START_DELAY_MS = 500;
+
   if (startPressed && ignitionOn && !killActive) {
-    // Starter can run for max 5 seconds
-    if (millis() - startPressTime < 5000) {
+    unsigned long held = millis() - startPressTime;
+    unsigned long crankDelay = engineRunning ? RUNNING_START_DELAY_MS : 0;
+    if (held < crankDelay) {
+      outputOff(PIN_START_OUT1);
+      outputOff(PIN_START_OUT2);
+    } else if (held - crankDelay < 5000) {
+      // Starter can run for max 5 seconds
       outputOn(PIN_START_OUT1);
       outputOn(PIN_START_OUT2);
-      if (millis() - startPressTime >= MIN_CRANK_MS) {
+      if (held - crankDelay >= MIN_CRANK_MS) {
         cranked = true;
       }
     } else {
