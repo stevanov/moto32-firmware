@@ -334,11 +334,21 @@ void updateHorn() {
 }
 
 void updateStarter() {
-  if (startPressed && ignitionOn && !killActive && !engineRunning) {
+  // There is no engine sensor (RPM, charge voltage, oil pressure), so the
+  // engine is assumed running once the button is released after a press of
+  // at least MIN_CRANK_MS with the starter on. Shorter taps (e.g. the
+  // double-click kill) do not count.
+  const unsigned long MIN_CRANK_MS = 500;
+  static bool cranked = false;
+
+  if (startPressed && ignitionOn && !killActive) {
     // Starter can run for max 5 seconds
     if (millis() - startPressTime < 5000) {
       outputOn(PIN_START_OUT1);
       outputOn(PIN_START_OUT2);
+      if (millis() - startPressTime >= MIN_CRANK_MS) {
+        cranked = true;
+      }
     } else {
       outputOff(PIN_START_OUT1);
       outputOff(PIN_START_OUT2);
@@ -346,6 +356,16 @@ void updateStarter() {
   } else {
     outputOff(PIN_START_OUT1);
     outputOff(PIN_START_OUT2);
+    if (startPressed) {
+      cranked = false;  // Held but blocked (ignition off / kill): no start
+    } else if (cranked) {
+      cranked = false;
+      if (ignitionOn && !killActive) {
+        engineRunning = true;
+        lowBeamOn = true;  // Low beam on after engine start (default)
+        Serial.println("Engine START");
+      }
+    }
   }
 }
 
@@ -532,14 +552,6 @@ void handleStart() {
     lastStartPress = millis();
     startPressed = true;
     startPressTime = millis();
-    
-    if (ignitionOn && !killActive) {
-      // Start engine
-      engineRunning = true;
-      lowBeamOn = true;  // Low beam on after engine start (default)
-      killActive = false;
-      Serial.println("Engine START");
-    }
   }
 
   if (!startState) {
