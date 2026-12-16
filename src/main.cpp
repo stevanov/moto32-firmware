@@ -252,7 +252,18 @@ void updateLights() {
   }
 }
 
+// BRAKE_FADE drives the brake output with LEDC PWM; all other modes use digitalWrite
+static bool brakePwmActive = false;
+static bool brakePwmFailed = false;  // ledcAttach failed once: fade falls back to steady
+
 void updateBrakeLight() {
+  // Leave PWM before any digital write to the brake output (also when released)
+  if (brakePwmActive && !(brakePressed && settings.brakeLightMode == BRAKE_FADE)) {
+    ledcDetach(PIN_BRAKE_OUT);
+    pinMode(PIN_BRAKE_OUT, OUTPUT);
+    brakePwmActive = false;
+  }
+
   if (!brakePressed) {
     outputOff(PIN_BRAKE_OUT);
     brakeFlashState = false;
@@ -264,18 +275,27 @@ void updateBrakeLight() {
       outputOn(PIN_BRAKE_OUT);
       break;
 
-    case BRAKE_FADE:
-      // Fade in/out with 3Hz (333ms period)
-      if (millis() - lastBrakeFlash >= 333) {
-        brakeFlashState = !brakeFlashState;
-        lastBrakeFlash = millis();
+    case BRAKE_FADE: {
+      // Fade in/out with 3Hz (333ms period) via PWM: starts at full brightness,
+      // dims to a minimum (never fully dark while braking) and back up
+      if (!brakePwmActive && !brakePwmFailed) {
+        brakePwmActive = ledcAttach(PIN_BRAKE_OUT, 1000, 8);
+        if (!brakePwmActive) {
+          brakePwmFailed = true;
+          pinMode(PIN_BRAKE_OUT, OUTPUT);
+        }
       }
-      if (brakeFlashState) {
+      if (!brakePwmActive) {
         outputOn(PIN_BRAKE_OUT);
-      } else {
-        outputOff(PIN_BRAKE_OUT);
+        break;
       }
+      const uint32_t fullDuty = 256;  // 8-bit LEDC: 256 = 100%
+      const uint32_t minDuty = 32;    // ~12%
+      unsigned long phase = (millis() - brakePressTime) % 333;
+      unsigned long dist = (phase < 167) ? phase : 333 - phase;  // 0..166
+      ledcWrite(PIN_BRAKE_OUT, fullDuty - (fullDuty - minDuty) * dist / 167);
       break;
+    }
 
     case BRAKE_FLASH_5HZ:
       // Flash with 5Hz (200ms period)
@@ -307,6 +327,28 @@ void updateBrakeLight() {
         outputOn(PIN_BRAKE_OUT);
       }
       break;
+
+    case BRAKE_FLASH_2X: {
+      // Repeating cycle while held: 2 flashes (200ms on / 200ms off), then 1s continuous
+      unsigned long t = (millis() - brakePressTime) % 1800;
+      if (t < 800 && (t / 200) % 2 == 1) {
+        outputOff(PIN_BRAKE_OUT);
+      } else {
+        outputOn(PIN_BRAKE_OUT);
+      }
+      break;
+    }
+
+    case BRAKE_3S_FLASH: {
+      // 3s continuous, then flash with 5Hz (200ms on / 200ms off) while held
+      unsigned long t = millis() - brakePressTime;
+      if (t >= 3000 && ((t - 3000) / 200) % 2 == 0) {
+        outputOff(PIN_BRAKE_OUT);
+      } else {
+        outputOn(PIN_BRAKE_OUT);
+      }
+      break;
+    }
 
     case BRAKE_EMERGENCY:
       // Emergency braking - flash 5Hz + hazard lights
@@ -487,6 +529,8 @@ void handleTurnSignals() {
   lastRightState = rightState;
 
   // Auto-turn-off based on time/distance
+  // TURN_DISTANCE (50m or 10s) falls back to the 10s default: there is no
+  // speed input yet (PIN_SPEED is not read), so distance cannot be measured
   if (leftTurnOn && settings.turnSignalMode != TURN_OFF) {
     unsigned long duration = millis() - leftTurnStartTime;
     unsigned long timeout = 10000;  // Default 10s
