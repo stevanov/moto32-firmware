@@ -173,6 +173,11 @@ inline bool inputActive(int pin) {
     } else if (level != in.stableLevel && now - in.lastDebounceTime >= DEBOUNCE_DELAY) {
       in.stableLevel = level;  // unchanged for DEBOUNCE_DELAY ms: accept it
     }
+    if (pin == PIN_BRAKE && in.rawLevel == LOW) {
+      // Brake: switch the brake light on at the first read (no 50 ms delay,
+      // ~1.5 m at 100 km/h); only the release is debounced.
+      in.stableLevel = LOW;
+    }
     level = in.stableLevel;
   }
   if (pin == PIN_LOCK) {
