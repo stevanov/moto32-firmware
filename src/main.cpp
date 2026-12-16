@@ -106,6 +106,8 @@ bool highBeamOn = false;
 bool leftTurnOn = false;
 bool rightTurnOn = false;
 bool hazardLightsOn = false;
+bool hazardFromEmergencyBrake = false;  // hazards switched on by BRAKE_EMERGENCY, not by the rider
+unsigned long lastEmergencyBrakeTime = 0;
 bool brakePressed = false;
 bool hornPressed = false;
 bool startPressed = false;
@@ -279,7 +281,13 @@ void updateBrakeLight() {
 
     case BRAKE_EMERGENCY:
       // Emergency braking - flash 5Hz + hazard lights
-      hazardLightsOn = true;
+      // These hazards end 3 s after emergency braking stops (handleTurnSignals);
+      // hazards the rider switched on are left alone.
+      if (!hazardLightsOn) {
+        hazardLightsOn = true;
+        hazardFromEmergencyBrake = true;
+      }
+      lastEmergencyBrakeTime = millis();
       if (millis() - lastBrakeFlash >= 200) {
         brakeFlashState = !brakeFlashState;
         lastBrakeFlash = millis();
@@ -377,24 +385,38 @@ void handleTurnSignals() {
   bool leftState = inputActive(PIN_TURNL);
   bool rightState = inputActive(PIN_TURNR);
 
-  // Detect simultaneous press for hazard lights
-  if (leftState && rightState && !hazardLightsOn) {
+  static bool hazardGestureDone = false;
+
+  // Record every press edge (lastLeftState/lastRightState are from the previous loop)
+  if (leftState && !lastLeftState) leftPressTime = millis();
+  if (rightState && !lastRightState) rightPressTime = millis();
+
+  // Both buttons held for 2 s toggles the hazard lights, once per hold.
+  // The hold starts at the later of the two presses.
+  if (leftState && rightState) {
     unsigned long pressDuration = millis() - (leftPressTime > rightPressTime ? leftPressTime : rightPressTime);
-    if (pressDuration >= 2000) {  // Hold for 2 seconds
-      hazardLightsOn = true;
+    if (!hazardGestureDone && pressDuration >= 2000) {
+      hazardGestureDone = true;
+      hazardLightsOn = !hazardLightsOn;
+      hazardFromEmergencyBrake = false;
       leftTurnOn = false;
       rightTurnOn = false;
-      Serial.println("Hazard lights ON");
+      Serial.println(hazardLightsOn ? "Hazard lights ON" : "Hazard lights OFF");
     }
-  } else if (!leftState && !rightState && hazardLightsOn) {
-    // Check if hazard should turn off
-    // In real implementation, this would need more logic
+  } else {
+    hazardGestureDone = false;
+  }
+
+  // Hazards switched on by emergency braking end 3 s after it stops
+  if (hazardFromEmergencyBrake && millis() - lastEmergencyBrakeTime >= 3000) {
+    hazardLightsOn = false;
+    hazardFromEmergencyBrake = false;
+    Serial.println("Emergency hazard lights OFF");
   }
 
   // Left turn signal
   if (leftState && !rightState && !hazardLightsOn) {
     if (!lastLeftState) {
-      leftPressTime = millis();
       leftTurnOn = !leftTurnOn;  // Toggle
       rightTurnOn = false;
       leftTurnStartTime = millis();
@@ -406,7 +428,6 @@ void handleTurnSignals() {
   // Right turn signal
   if (rightState && !leftState && !hazardLightsOn) {
     if (!lastRightState) {
-      rightPressTime = millis();
       rightTurnOn = !rightTurnOn;  // Toggle
       leftTurnOn = false;
       rightTurnStartTime = millis();
