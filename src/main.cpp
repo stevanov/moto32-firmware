@@ -3,6 +3,14 @@
 #include "board.h"   // pin map and output polarity of the selected board
 #include "config.h"  // user settings (defaults; override in config_local.h)
 
+// Set by scripts/version.py at build time (see VERSIONING.md)
+#ifndef FIRMWARE_VERSION
+#define FIRMWARE_VERSION "unknown"
+#endif
+#ifndef FIRMWARE_ENV
+#define FIRMWARE_ENV "unknown"
+#endif
+
 // ============================================================================
 // CONFIGURATION STRUCTURES
 // ============================================================================
@@ -781,7 +789,7 @@ void calibrateOutputs() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("mo.unit emulator starting...");
+  Serial.printf("moto32 firmware %s (%s)\n", FIRMWARE_VERSION, FIRMWARE_ENV);
 
   // Input configuration (config.h / config_local.h), for checking on the bench
   static const char *const CONTACT_NAMES[] = {"N/O", "N/C", "not fitted"};
