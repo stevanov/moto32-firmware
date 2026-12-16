@@ -110,6 +110,8 @@ bool brakePressed = false;
 bool hornPressed = false;
 bool startPressed = false;
 bool killActive = false;
+bool killSwitchActive = false;  // kill switch position, follows the switch
+bool softKillActive = false;    // double-click kill on the start button
 
 // Timing variables
 unsigned long leftTurnStartTime = 0;
@@ -388,6 +390,8 @@ void handleLock() {
     } else {
       ignitionOn = false;
       engineRunning = false;
+      softKillActive = false;
+      killActive = killSwitchActive;
       Serial.println("Ignition OFF");
     }
   }
@@ -513,12 +517,16 @@ void handleStart() {
       if (doubleClickCount == 2) {
         // Engine kill
         engineRunning = false;
+        softKillActive = true;
         killActive = true;
         Serial.println("Engine KILL");
         doubleClickCount = 0;
       }
     } else {
       doubleClickCount = 1;
+      // Deliberate new start press: clear the double-click kill
+      softKillActive = false;
+      killActive = killSwitchActive;
     }
     
     lastStartPress = millis();
@@ -560,13 +568,17 @@ void handleBrake() {
 void handleKill() {
   bool killState = inputActive(PIN_KILL);
   
-  if (killState && settings.standKillMode % 3 == 0) {
-    // KILL N/O (normally open)
-    killActive = killState;
-  } else if (!killState && settings.standKillMode % 3 == 1) {
-    // KILL N/C (normally closed)
-    killActive = !killState;
+  if (settings.standKillMode % 3 == 0) {
+    // KILL N/O (normally open): kill while the input is active
+    killSwitchActive = killState;
+  } else if (settings.standKillMode % 3 == 1) {
+    // KILL N/C (normally closed): kill while the input is open
+    killSwitchActive = !killState;
+  } else {
+    // No kill switch
+    killSwitchActive = false;
   }
+  killActive = killSwitchActive || softKillActive;
   
   if (killActive) {
     engineRunning = false;
