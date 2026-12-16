@@ -112,6 +112,7 @@ bool startPressed = false;
 bool killActive = false;
 bool killSwitchActive = false;  // kill switch position, follows the switch
 bool softKillActive = false;    // double-click kill on the start button
+bool standDown = false;  // Side stand down: blocks the starter (handleStand)
 
 // Timing variables
 unsigned long leftTurnStartTime = 0;
@@ -341,7 +342,7 @@ void updateStarter() {
   const unsigned long MIN_CRANK_MS = 500;
   static bool cranked = false;
 
-  if (startPressed && ignitionOn && !killActive) {
+  if (startPressed && ignitionOn && !killActive && !standDown) {
     // Starter can run for max 5 seconds
     if (millis() - startPressTime < 5000) {
       outputOn(PIN_START_OUT1);
@@ -357,7 +358,7 @@ void updateStarter() {
     outputOff(PIN_START_OUT1);
     outputOff(PIN_START_OUT2);
     if (startPressed) {
-      cranked = false;  // Held but blocked (ignition off / kill): no start
+      cranked = false;  // Held but blocked (ignition off / kill / stand down): no start
     } else if (cranked) {
       cranked = false;
       if (ignitionOn && !killActive) {
@@ -597,6 +598,24 @@ void handleKill() {
   }
 }
 
+void handleStand() {
+  // Side stand switch, mode = standKillMode / 3 (the % 3 part is the kill switch):
+  // 0 = not used, 1 = N/O (closes to ground when the stand is down),
+  // 2 = N/C (opens when the stand is down; a broken wire also reads as down).
+  // There is no gear/neutral input, so a down stand only blocks the starter;
+  // it never cuts a running engine (e.g. warming up on the stand).
+  bool standState = inputActive(PIN_STAND);
+  uint8_t standMode = settings.standKillMode / 3;
+
+  if (standMode == 1) {
+    standDown = standState;
+  } else if (standMode == 2) {
+    standDown = !standState;
+  } else {
+    standDown = false;
+  }
+}
+
 // ============================================================================
 // SETUP MODE
 // ============================================================================
@@ -749,6 +768,7 @@ void loop() {
     handleHorn();
     handleBrake();
     handleKill();
+    handleStand();
 
     // Update outputs
     updateIgnition();
