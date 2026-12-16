@@ -1,6 +1,7 @@
 #include <Arduino.h>
 
-#include "board.h"  // pin map and output polarity of the selected board
+#include "board.h"   // pin map and output polarity of the selected board
+#include "config.h"  // user settings (defaults; override in config_local.h)
 
 // ============================================================================
 // CONFIGURATION STRUCTURES
@@ -32,6 +33,25 @@ enum BrakeLightMode {
   BRAKE_EMERGENCY = 6  // Emergency braking mode
 };
 
+// Contact type of an input (CFG_INPUT_* in config.h). Inputs switch to ground.
+enum InputContact : uint8_t {
+  CONTACT_NO = 0,         // normally open: closes (LOW) when active
+  CONTACT_NC = 1,         // normally closed: opens (HIGH) when active
+  CONTACT_NOT_FITTED = 2  // no switch on this bike: never active
+};
+
+// Input functions, read through functionActive()
+enum InputFunction : uint8_t {
+  IN_TURNL, IN_TURNR, IN_LIGHT, IN_START, IN_HORN, IN_BRAKE, IN_KILL, IN_STAND,
+  IN_COUNT
+};
+const int INPUT_PINS[IN_COUNT] = {
+  PIN_TURNL, PIN_TURNR, PIN_LIGHT, PIN_START, PIN_HORN, PIN_BRAKE, PIN_KILL, PIN_STAND
+};
+const char *const INPUT_NAMES[IN_COUNT] = {
+  "TURNL", "TURNR", "LIGHT", "START", "HORN", "BRAKE", "KILL", "STAND"
+};
+
 struct Settings {
   HandlebarConfig handlebarConfig;
   uint8_t rearLightMode;      // Menu 2
@@ -43,8 +63,8 @@ struct Settings {
   uint8_t lowBeamMode;        // Menu 8
   uint8_t aux1Mode;           // Menu 9
   uint8_t aux2Mode;           // Menu 10
-  uint8_t standKillMode;      // Menu 11
   uint8_t parkingLightMode;   // Menu 12
+  InputContact inputContact[IN_COUNT];  // per input function (#17)
 };
 
 // ============================================================================
@@ -54,17 +74,23 @@ struct Settings {
 Settings settings = {
   .handlebarConfig = CONFIG_C,
   .rearLightMode = 0,
-  .turnSignalMode = TURN_10S,
-  .brakeLightMode = BRAKE_CONTINUOUS,
+  .turnSignalMode = CFG_TURN_SIGNAL_MODE,
+  .brakeLightMode = CFG_BRAKE_LIGHT_MODE,
   .alarmMode = 0,  // Alarm deactivated
   .positionLight = 0,
   .moWaveEnabled = false,
   .lowBeamMode = 0,  // Low beam on after engine start
   .aux1Mode = 0,
   .aux2Mode = 0,
-  .standKillMode = 0,
-  .parkingLightMode = 0
+  .parkingLightMode = 0,
+  .inputContact = {
+    CFG_INPUT_TURNL, CFG_INPUT_TURNR, CFG_INPUT_LIGHT, CFG_INPUT_START,
+    CFG_INPUT_HORN, CFG_INPUT_BRAKE, CFG_INPUT_KILL, CFG_INPUT_STAND
+  }
 };
+static_assert(CFG_INPUT_START != CONTACT_NC,
+              "CFG_INPUT_START cannot be CONTACT_NC: a broken wire would crank the engine");
+static_assert(CFG_DEBOUNCE_MS >= 0 && CFG_DEBOUNCE_MS <= 500, "CFG_DEBOUNCE_MS must be 0..500");
 
 // State flags
 bool ignitionOn = false;
@@ -101,7 +127,7 @@ unsigned long lastFlasherToggle = 0;
 bool flasherState = false;
 
 // Button debounce: an input only changes state once its raw level has been
-// unchanged for DEBOUNCE_DELAY ms (see inputActive). State is kept per GPIO.
+// unchanged for DEBOUNCE_DELAY ms (see debouncedLevel). State is kept per GPIO.
 struct DebouncedInput {
   bool seen;                       // pin has been read at least once
   int rawLevel;                    // last raw level read
@@ -109,7 +135,7 @@ struct DebouncedInput {
   unsigned long lastDebounceTime;  // millis() of the last raw level change
 };
 DebouncedInput debouncedInputs[SOC_GPIO_PIN_COUNT] = {};
-const unsigned long DEBOUNCE_DELAY = 50;
+const unsigned long DEBOUNCE_DELAY = CFG_DEBOUNCE_MS;
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -130,8 +156,10 @@ inline void outputOff(int pin) {
 }
 
 // Debounced level of a pin. The first read of a pin returns its real level
-// (setup() reads PIN_HORN once for setup-mode entry before loop() runs).
-inline int debouncedLevel(int pin) {
+// (setup() reads the horn once for setup-mode entry before loop() runs).
+// fastLevel (if not -1) is accepted at the first read; only leaving it is
+// debounced.
+inline int debouncedLevel(int pin, int fastLevel = -1) {
   int level = digitalRead(pin);
   if (pin >= 0 && pin < SOC_GPIO_PIN_COUNT) {
     DebouncedInput &in = debouncedInputs[pin];
@@ -147,21 +175,25 @@ inline int debouncedLevel(int pin) {
     } else if (level != in.stableLevel && now - in.lastDebounceTime >= DEBOUNCE_DELAY) {
       in.stableLevel = level;  // unchanged for DEBOUNCE_DELAY ms: accept it
     }
-    if (pin == PIN_BRAKE && in.rawLevel == LOW) {
-      // Brake: switch the brake light on at the first read (no 50 ms delay,
-      // ~1.5 m at 100 km/h); only the release is debounced.
-      in.stableLevel = LOW;
+    if (fastLevel != -1 && in.rawLevel == fastLevel) {
+      in.stableLevel = fastLevel;
     }
     level = in.stableLevel;
   }
   return level;
 }
 
-// Inputs switch to ground. Pins that are PIN_NC (no channel on this board)
-// are never active.
-inline bool inputActive(int pin) {
-  if (pin == PIN_NC) return false;
-  return debouncedLevel(pin) == LOW;
+// Is an input function active? Takes the contact type from the settings.
+// Never active when the switch is not fitted or the board has no channel.
+inline bool functionActive(InputFunction f) {
+  int pin = INPUT_PINS[f];
+  InputContact contact = settings.inputContact[f];
+  if (pin == PIN_NC || contact == CONTACT_NOT_FITTED) return false;
+  int activeLevel = (contact == CONTACT_NC) ? HIGH : LOW;
+  // Brake: switch the brake light on at the first read (no debounce delay,
+  // 50 ms is ~1.5 m at 100 km/h); only the release is debounced.
+  int fastLevel = (f == IN_BRAKE) ? activeLevel : -1;
+  return debouncedLevel(pin, fastLevel) == activeLevel;
 }
 
 inline bool lockActive() {
@@ -493,8 +525,8 @@ void handleTurnSignals() {
   static unsigned long leftPressTime = 0;
   static unsigned long rightPressTime = 0;
 
-  bool leftState = inputActive(PIN_TURNL);
-  bool rightState = inputActive(PIN_TURNR);
+  bool leftState = functionActive(IN_TURNL);
+  bool rightState = functionActive(IN_TURNR);
 
   static bool hazardGestureDone = false;
 
@@ -579,7 +611,7 @@ void handleLight() {
   static bool lastLightState = false;
   static unsigned long lightPressTime = 0;
 
-  bool lightState = inputActive(PIN_LIGHT);
+  bool lightState = functionActive(IN_LIGHT);
 
   if (lightState != lastLightState) {
     lastLightState = lightState;
@@ -611,7 +643,7 @@ void handleStart() {
   static unsigned long lastStartPress = 0;
   static int doubleClickCount = 0;
 
-  bool startState = inputActive(PIN_START);
+  bool startState = functionActive(IN_START);
 
   if (startState && !lastStartState) {
     unsigned long timeSinceLastPress = millis() - lastStartPress;
@@ -648,11 +680,11 @@ void handleStart() {
 
 void handleHorn() {
   // Setup mode entry (horn held at ignition on) is checked in setup().
-  hornPressed = inputActive(PIN_HORN);
+  hornPressed = functionActive(IN_HORN);
 }
 
 void handleBrake() {
-  bool brakeState = inputActive(PIN_BRAKE);
+  bool brakeState = functionActive(IN_BRAKE);
   
   if (brakeState && !brakePressed) {
     brakePressTime = millis();
@@ -663,18 +695,8 @@ void handleBrake() {
 }
 
 void handleKill() {
-  bool killState = inputActive(PIN_KILL);
-  
-  if (settings.standKillMode % 3 == 0) {
-    // KILL N/O (normally open): kill while the input is active
-    killSwitchActive = killState;
-  } else if (settings.standKillMode % 3 == 1) {
-    // KILL N/C (normally closed): kill while the input is open
-    killSwitchActive = !killState;
-  } else {
-    // No kill switch
-    killSwitchActive = false;
-  }
+  // Kill switch position (N/O, N/C or not fitted: see CFG_INPUT_KILL)
+  killSwitchActive = functionActive(IN_KILL);
   killActive = killSwitchActive || softKillActive;
   
   if (killActive) {
@@ -683,21 +705,11 @@ void handleKill() {
 }
 
 void handleStand() {
-  // Side stand switch, mode = standKillMode / 3 (the % 3 part is the kill switch):
-  // 0 = not used, 1 = N/O (closes to ground when the stand is down),
-  // 2 = N/C (opens when the stand is down; a broken wire also reads as down).
-  // There is no gear/neutral input, so a down stand only blocks the starter;
-  // it never cuts a running engine (e.g. warming up on the stand).
-  bool standState = inputActive(PIN_STAND);
-  uint8_t standMode = settings.standKillMode / 3;
-
-  if (standMode == 1) {
-    standDown = standState;
-  } else if (standMode == 2) {
-    standDown = !standState;
-  } else {
-    standDown = false;
-  }
+  // Side stand switch (N/O, N/C or not fitted: see CFG_INPUT_STAND). With
+  // N/C a broken wire also reads as down. There is no gear/neutral input, so
+  // a down stand only blocks the starter; it never cuts a running engine
+  // (e.g. warming up on the stand). Engine cut modes: #18.
+  standDown = functionActive(IN_STAND);
 }
 
 // ============================================================================
@@ -705,7 +717,7 @@ void handleStand() {
 // ============================================================================
 
 void enterSetupMode() {
-  if (inputActive(PIN_HORN) && !ignitionOn) {
+  if (functionActive(IN_HORN) && !ignitionOn) {
     // Hold horn while switching ignition on
     // This is detected in setup()
     inSetupMode = true;
@@ -771,6 +783,13 @@ void setup() {
   delay(1000);
   Serial.println("mo.unit emulator starting...");
 
+  // Input configuration (config.h / config_local.h), for checking on the bench
+  static const char *const CONTACT_NAMES[] = {"N/O", "N/C", "not fitted"};
+  for (int f = 0; f < IN_COUNT; f++) {
+    Serial.printf("Input %-5s: %s%s\n", INPUT_NAMES[f], CONTACT_NAMES[settings.inputContact[f]],
+                  INPUT_PINS[f] == PIN_NC ? " (no channel on this board)" : "");
+  }
+
   // Configure input pins (PIN_NC entries are skipped)
 #if BOARD_HAS_LOCK_INPUT
   setupInput(PIN_LOCK, INPUT_PULLDOWN);
@@ -812,7 +831,7 @@ void setup() {
   }
 
   // Check for setup mode entry
-  if (inputActive(PIN_HORN)) {
+  if (functionActive(IN_HORN)) {
     enterSetupMode();
   }
 
@@ -825,7 +844,7 @@ void setup() {
 
 void loop() {
   // Handle setup mode exit
-  if (inSetupMode && inputActive(PIN_HORN) && millis() - setupEnterTime > 2000) {
+  if (inSetupMode && functionActive(IN_HORN) && millis() - setupEnterTime > 2000) {
     // Hold horn for 2s to exit setup
     exitSetupMode();
     delay(500);
@@ -860,7 +879,7 @@ void loop() {
     }
   } else {
     // Setup mode - simplified, just wait for exit
-    if (inputActive(PIN_HORN) && millis() - setupEnterTime > 2000) {
+    if (functionActive(IN_HORN) && millis() - setupEnterTime > 2000) {
       exitSetupMode();
     }
   }
